@@ -280,6 +280,137 @@ func TestSimAKCreateAndLoad(t *testing.T) {
 	}
 }
 
+// keySizeImplemented reports whether the TPM implements keys of the given size.
+func keySizeImplemented(t *testing.T, tpm io.ReadWriter, bits int) bool {
+	t.Helper()
+	const cmdTestParms tpmutil.Command = 0x0000018A
+	parms := []any{tpm2.AlgRSA, tpm2.AlgNull, tpm2.AlgRSASSA, tpm2.AlgSHA256, uint16(bits), uint32(0)}
+	curves := map[int]tpm2.EllipticCurve{256: tpm2.CurveNISTP256, 384: tpm2.CurveNISTP384, 521: tpm2.CurveNISTP521}
+	if curve, ok := curves[bits]; ok {
+		parms = []any{tpm2.AlgECC, tpm2.AlgNull, tpm2.AlgECDSA, tpm2.AlgSHA256, curve, tpm2.AlgNull}
+	}
+	_, rc, err := tpmutil.RunCommand(tpm, tpm2.TagNoSessions, cmdTestParms, parms...)
+	if err != nil {
+		t.Fatalf("TPM2_TestParms failed: %v", err)
+	}
+	return rc == tpmutil.RCSuccess
+}
+
+func TestSimAKSize(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		opts     *AKConfig
+		wantBits int
+	}{
+		{"Default", nil, 2048},
+		{"ECDSA_default", &AKConfig{Algorithm: ECDSA}, 256},
+		{"ECDSA_P384", &AKConfig{Algorithm: ECDSA, Size: 384}, 384},
+		{"ECDSA_P521", &AKConfig{Algorithm: ECDSA, Size: 521}, 521},
+		{"RSA_3072", &AKConfig{Algorithm: RSA, Size: 3072}, 3072},
+		{"RSA_4096", &AKConfig{Algorithm: RSA, Size: 4096}, 4096},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			sim, tpm := setupSimulatedTPM(t,
+				tpmsim.WithEK(tpmsim.WithRSAKey(2048)),
+				tpmsim.WithEK(tpmsim.WithEC256Key()))
+			defer sim.Close()
+			if !keySizeImplemented(t, sim.TPM(), test.wantBits) {
+				t.Skipf("simulator does not implement %d-bit keys", test.wantBits)
+			}
+
+			ak, err := tpm.NewAK(test.opts)
+			if err != nil {
+				t.Fatalf("NewAK() failed: %v", err)
+			}
+			defer ak.Close(tpm)
+
+			var gotBits int
+			switch pub := ak.Public().(type) {
+			case *rsa.PublicKey:
+				gotBits = pub.N.BitLen()
+			case *ecdsa.PublicKey:
+				gotBits = pub.Curve.Params().BitSize
+			}
+			if gotBits != test.wantBits {
+				t.Fatalf("NewAK() created a %d-bit %T, want %d bits", gotBits, ak.Public(), test.wantBits)
+			}
+
+			params := ak.AttestationParameters()
+			if err := (&ActivationParameters{AK: params}).CheckAKParameters(); err != nil {
+				t.Fatalf("CheckAKParameters() failed: %v", err)
+			}
+			eks, err := tpm.EKCertificates()
+			if err != nil {
+				t.Fatalf("EKCertificates() failed: %v", err)
+			}
+			if len(eks) != 2 {
+				t.Fatalf("EKCertificates() returned %d EKs, want an RSA and an ECC EK", len(eks))
+			}
+			for _, ek := range eks {
+				ap := ActivationParameters{AK: params, EK: ek.Public}
+				secret, challenge, err := ap.Generate()
+				if err != nil {
+					t.Fatalf("Generate() for %T failed: %v", ek.Public, err)
+				}
+				got, err := ak.ActivateCredentialWithEK(tpm, *challenge, ek)
+				if err != nil {
+					t.Fatalf("ActivateCredentialWithEK() for %T failed: %v", ek.Public, err)
+				}
+				if !bytes.Equal(got, secret) {
+					t.Errorf("ActivateCredentialWithEK() for %T = %x, want %x", ek.Public, got, secret)
+				}
+			}
+
+			pub, err := ParseAKPublic(params.Public)
+			if err != nil {
+				t.Fatalf("ParseAKPublic() failed: %v", err)
+			}
+			if pub.Hash != crypto.SHA256 {
+				t.Errorf("AK signing hash = %v, want SHA-256", pub.Hash)
+			}
+			nonce := []byte{1, 2, 3, 4, 5, 6, 7, 8}
+			quote, err := ak.Quote(tpm, nonce, HashSHA256)
+			if err != nil {
+				t.Fatalf("ak.Quote() failed: %v", err)
+			}
+			pcrs, err := tpm.PCRs(HashSHA256)
+			if err != nil {
+				t.Fatalf("tpm.PCRs() failed: %v", err)
+			}
+			if err := pub.Verify(*quote, pcrs, nonce); err != nil {
+				t.Errorf("quote verification failed: %v", err)
+			}
+
+			key, err := tpm.NewKey(ak, nil)
+			if err != nil {
+				t.Fatalf("NewKey() failed: %v", err)
+			}
+			defer key.Close()
+		})
+	}
+}
+
+func TestSimAKSizeUnsupported(t *testing.T) {
+	sim, tpm := setupSimulatedTPM(t)
+	defer sim.Close()
+
+	configs := []*AKConfig{
+		{Size: 1024},
+		{Algorithm: ECDSA, Size: 224},
+	}
+	for _, size := range []int{3072, 4096} {
+		if !keySizeImplemented(t, sim.TPM(), size) {
+			configs = append(configs, &AKConfig{Size: size})
+		}
+	}
+	for _, opts := range configs {
+		if ak, err := tpm.NewAK(opts); err == nil {
+			ak.Close(tpm)
+			t.Errorf("NewAK(%+v) succeeded, want error", *opts)
+		}
+	}
+}
+
 func TestSimActivateCredential(t *testing.T) {
 	for _, tc := range []struct {
 		name string

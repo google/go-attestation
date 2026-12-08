@@ -20,6 +20,8 @@ import (
 	"encoding/pem"
 	"fmt"
 	"testing"
+
+	"github.com/google/go-tpm/legacy/tpm2"
 )
 
 // Created by downloading the base64-url encoded PEM data from
@@ -130,5 +132,65 @@ func TestEKCertURL(t *testing.T) {
 				t.Fatalf("ekCertURL() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestAKTemplateFromConfig(t *testing.T) {
+	for _, test := range []struct {
+		opts      *AKConfig
+		wantBits  uint16
+		wantCurve tpm2.EllipticCurve
+		wantErr   bool
+	}{
+		{opts: nil, wantBits: 2048},
+		{opts: &AKConfig{Size: 2048}, wantBits: 2048},
+		{opts: &AKConfig{Size: 3072}, wantBits: 3072},
+		{opts: &AKConfig{Algorithm: RSA, Size: 4096}, wantBits: 4096},
+		{opts: &AKConfig{Algorithm: ECDSA}, wantCurve: tpm2.CurveNISTP256},
+		{opts: &AKConfig{Algorithm: ECDSA, Size: 384}, wantCurve: tpm2.CurveNISTP384},
+		{opts: &AKConfig{Algorithm: ECDSA, Size: 521}, wantCurve: tpm2.CurveNISTP521},
+		{opts: &AKConfig{Algorithm: P256}, wantCurve: tpm2.CurveNISTP256},
+		{opts: &AKConfig{Algorithm: P384}, wantCurve: tpm2.CurveNISTP384},
+		{opts: &AKConfig{Algorithm: P384, Size: 384}, wantCurve: tpm2.CurveNISTP384},
+		{opts: &AKConfig{Algorithm: P521}, wantCurve: tpm2.CurveNISTP521},
+		{opts: &AKConfig{Size: 1024}, wantErr: true},
+		{opts: &AKConfig{Size: 384}, wantErr: true},
+		{opts: &AKConfig{Algorithm: ECDSA, Size: 224}, wantErr: true},
+		{opts: &AKConfig{Algorithm: ECDSA, Size: 3072}, wantErr: true},
+		{opts: &AKConfig{Algorithm: P384, Size: 256}, wantErr: true},
+		{opts: &AKConfig{Algorithm: "EC"}, wantErr: true},
+	} {
+		tmpl, sig, err := akTemplateFromConfig(test.opts)
+		if test.wantErr {
+			if err == nil {
+				t.Errorf("akTemplateFromConfig(%+v) succeeded, want error", test.opts)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("akTemplateFromConfig(%+v) failed: %v", test.opts, err)
+			continue
+		}
+		if tmpl.NameAlg != tpm2.AlgSHA256 || sig.Hash != tpm2.AlgSHA256 {
+			t.Errorf("akTemplateFromConfig(%+v): Name algorithm %v, signing hash %v, want SHA-256 for both", test.opts, tmpl.NameAlg, sig.Hash)
+		}
+		switch tmpl.Type {
+		case tpm2.AlgRSA:
+			if got := tmpl.RSAParameters.KeyBits; got != test.wantBits {
+				t.Errorf("akTemplateFromConfig(%+v): RSA key bits = %d, want %d", test.opts, got, test.wantBits)
+			}
+		case tpm2.AlgECC:
+			if got := tmpl.ECCParameters.CurveID; got != test.wantCurve {
+				t.Errorf("akTemplateFromConfig(%+v): curve = %v, want %v", test.opts, got, test.wantCurve)
+			}
+		}
+	}
+
+	// akTemplateFromConfig must not modify the package-level templates.
+	if akTemplateRSA.RSAParameters.KeyBits != 2048 {
+		t.Errorf("akTemplateFromConfig() modified akTemplateRSA")
+	}
+	if akTemplateECC.ECCParameters.CurveID != tpm2.CurveNISTP256 {
+		t.Errorf("akTemplateFromConfig() modified akTemplateECC")
 	}
 }
