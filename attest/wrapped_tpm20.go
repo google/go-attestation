@@ -386,7 +386,63 @@ func (t *wrappedTPM20) eks() ([]EK, error) {
 	}, nil
 }
 
+// akTemplateFromConfig returns the AK template and signing scheme for opts.
+// The Name algorithm stays SHA-256 at every size, or activation fails.
+func akTemplateFromConfig(opts *AKConfig) (tpm2.Public, *tpm2.SigScheme, error) {
+	var alg Algorithm
+	var size int
+	if opts != nil {
+		alg, size = opts.Algorithm, opts.Size
+	}
+	switch alg {
+	case "", RSA:
+		// The default is RSA.
+		tmpl := akTemplateRSA
+		rsaParams := *akTemplateRSA.RSAParameters
+		tmpl.RSAParameters = &rsaParams
+		switch size {
+		case 0:
+			size = 2048
+		case 2048, 3072, 4096:
+		default:
+			return tpm2.Public{}, nil, fmt.Errorf("unsupported RSA key size: %d", size)
+		}
+		rsaParams.KeyBits = uint16(size)
+		return tmpl, rsaParams.Sign, nil
+	case ECDSA:
+	case P256, P384, P521:
+		if size != 0 && size != alg.Size() {
+			return tpm2.Public{}, nil, fmt.Errorf("requested size %d does not match curve size %d", size, alg.Size())
+		}
+		size = alg.Size()
+	default:
+		return tpm2.Public{}, nil, fmt.Errorf("unsupported algorithm type: %q", alg)
+	}
+
+	tmpl := akTemplateECC
+	eccParams := *akTemplateECC.ECCParameters
+	tmpl.ECCParameters = &eccParams
+	switch size {
+	case 0, 256:
+		size, eccParams.CurveID = 256, tpm2.CurveNISTP256
+	case 384:
+		eccParams.CurveID = tpm2.CurveNISTP384
+	case 521:
+		eccParams.CurveID = tpm2.CurveNISTP521
+	default:
+		return tpm2.Public{}, nil, fmt.Errorf("unsupported ECDSA key size: %d", size)
+	}
+	coordLen := (size + 7) / 8
+	eccParams.Point = tpm2.ECPoint{XRaw: make([]byte, coordLen), YRaw: make([]byte, coordLen)}
+	return tmpl, eccParams.Sign, nil
+}
+
 func (t *wrappedTPM20) newAK(opts *AKConfig) (*AK, error) {
+	akTemplate, sigScheme, err := akTemplateFromConfig(opts)
+	if err != nil {
+		return nil, fmt.Errorf("incorrect AK options: %v", err)
+	}
+
 	var parent ParentKeyConfig
 	if opts != nil && opts.Parent != nil {
 		parent = *opts.Parent
@@ -398,16 +454,6 @@ func (t *wrappedTPM20) newAK(opts *AKConfig) (*AK, error) {
 		return nil, fmt.Errorf("failed to get SRK handle: %v", err)
 	}
 
-	var akTemplate tpm2.Public
-	var sigScheme *tpm2.SigScheme
-	// The default is RSA.
-	if opts != nil && opts.Algorithm == ECDSA {
-		akTemplate = akTemplateECC
-		sigScheme = akTemplateECC.ECCParameters.Sign
-	} else {
-		akTemplate = akTemplateRSA
-		sigScheme = akTemplateRSA.RSAParameters.Sign
-	}
 	blob, pub, creationData, creationHash, tix, err := tpm2.CreateKey(t.rwc, srk, tpm2.PCRSelection{}, "", "", akTemplate)
 	if err != nil {
 		return nil, fmt.Errorf("CreateKeyEx() failed: %v", err)
