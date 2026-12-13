@@ -219,8 +219,15 @@ type AKConfig struct {
 	// Supported only by TPM 2.0 on Linux.
 	Parent *ParentKeyConfig
 
-	// If not specified, the default algorithm (RSA) is assumed.
+	// If not specified, the default algorithm (RSA) is assumed. P256, P384
+	// and P521 select ECDSA with that curve.
 	Algorithm Algorithm
+	// Size is used to specify the bit size of the key or elliptic curve:
+	// 2048, 3072 or 4096 for RSA, 256, 384 or 521 for ECDSA, and the default
+	// (2048 or 256) if zero. NewAK fails rather than substitute another size.
+	// The Windows platform TPM accepts only the default RSA size; elsewhere
+	// the AK signs with SHA-256 whatever its size.
+	Size int
 }
 
 // EncryptedCredential represents encrypted parameters which must be activated

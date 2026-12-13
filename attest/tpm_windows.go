@@ -232,8 +232,18 @@ func (t *windowsTPM) newAK(opts *AKConfig) (*AK, error) {
 		// Default to RSA based AK.
 		alg = RSA
 	}
+	if opts != nil && opts.Size < 0 {
+		return nil, fmt.Errorf("invalid AK size: %d", opts.Size)
+	}
+	size := alg.Size()
+	if opts != nil && opts.Size > 0 {
+		if alg == RSA && opts.Size != size {
+			return nil, fmt.Errorf("RSA AK size %d is not supported on Windows, only %d", opts.Size, size)
+		}
+		size = opts.Size
+	}
 
-	kh, err := t.pcp.NewAK(name, alg, alg.Size())
+	kh, err := t.pcp.NewAK(name, alg, size)
 	if err != nil {
 		return nil, fmt.Errorf("pcp failed to mint attestation key: %v", err)
 	}
