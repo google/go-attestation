@@ -22,6 +22,12 @@ use GitHub pull requests for this purpose. Consult
 [GitHub Help](https://help.github.com/articles/about-pull-requests/) for more
 information on using pull requests.
 
+Once a pull request passes required checks and is approved by a maintainer, it
+is merged into `master` via Google's Copybara sync bot rather than merged
+directly on GitHub. When referencing a GitHub issue in a pull request or commit
+description, omit colons after the keyword (for example, `Fixes #123` or
+`Refs #123`, not `Fixes: #123`) so automated sync preserves issue linking.
+
 ## Community Guidelines
 
 This project follows

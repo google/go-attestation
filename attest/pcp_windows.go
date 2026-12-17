@@ -42,6 +42,10 @@ const (
 	ncryptOverwriteKeyFlag = 0x80
 	// Key usage value for AKs.
 	nCryptPropertyPCPKeyUsagePolicyIdentity = 0x8
+
+	// maxActivationSecretSize defines the maximum size in bytes for decrypted
+	// credential activation secrets under Windows PCP.
+	maxActivationSecretSize = 256
 )
 
 // DLL references.
@@ -222,9 +226,10 @@ func (h *winPCP) DeleteKey(kh uintptr) error {
 // Failure to fetch an ECC certificate is not considered
 // an error as they do not exist on all platforms.
 func (h *winPCP) EKCerts() ([]*x509.Certificate, error) {
-	c, err := getPCPCerts(h.hProv, "PCP_RSA_EKNVCERT")
-	if err != nil {
-		return nil, err
+	var c [][]byte
+	rsaCerts, err := getPCPCerts(h.hProv, "PCP_RSA_EKNVCERT")
+	if err == nil {
+		c = append(c, rsaCerts...)
 	}
 	eccCerts, err := getPCPCerts(h.hProv, "PCP_ECC_EKNVCERT")
 	if err == nil { // ECC certs are not present on all platforms
@@ -235,10 +240,9 @@ func (h *winPCP) EKCerts() ([]*x509.Certificate, error) {
 	// Lets try reading the raw bytes directly from NVRAM instead.
 	if len(c) == 0 {
 		certs, err := getPCPCerts(h.hProv, "PCP_EKNVCERT")
-		if err != nil {
-			return nil, fmt.Errorf("Failed to read PCP_EKNVCERT: %v", err)
+		if err == nil {
+			c = append(c, certs...)
 		}
-		c = append(c, certs...)
 	}
 
 	var out []*x509.Certificate
@@ -502,7 +506,6 @@ func decodeAKProps12(r *bytes.Reader) (*akProps, error) {
 // and TPMT_SIGNATURE.
 func decodeAKProps20(r *io.LimitedReader) (*akProps, error) {
 	var out akProps
-
 	var publicSize uint16
 	if err := binary.Read(r, binary.BigEndian, &publicSize); err != nil {
 		return nil, fmt.Errorf("failed to decode TPM2B_PUBLIC.size: %v", err)
@@ -566,6 +569,9 @@ func (h *winPCP) LoadKeyByName(name string) (uintptr, error) {
 
 // ActivateCredential performs TPM2_ActivateCredential or TPM_ActivateIdentity.
 func (h *winPCP) ActivateCredential(hKey uintptr, activationBlob []byte) ([]byte, error) {
+	if len(activationBlob) == 0 {
+		return nil, errors.New("empty activation blob")
+	}
 	utf16ActivationStr, err := windows.UTF16FromString("PCP_TPM12_IDACTIVATION")
 	if err != nil {
 		return nil, err
@@ -576,7 +582,21 @@ func (h *winPCP) ActivateCredential(hKey uintptr, activationBlob []byte) ([]byte
 		return nil, fmt.Errorf("NCryptSetProperty returned %X (%v) for key activation", r, winErrCodeToString(r))
 	}
 
-	return getNCryptBufferProperty(hKey, "PCP_TPM12_IDACTIVATION")
+	// Read the decrypted secret in a single pass with a preallocated 256-byte buffer.
+	// In Windows PCP, PCP_TPM12_IDACTIVATION triggers hardware execution of TPM2_ActivateCredential.
+	// Querying with a null output buffer to discover size fails at the driver level with
+	// TPM_E_COMMAND_SIZE (0x8028009A) or consumes the one-time activation session.
+	// Microsoft's reference implementation in SDKSample.cpp therefore uses a fixed single-pass buffer.
+	buff := make([]byte, maxActivationSecretSize)
+	var size uint32
+	r, _, _ = nCryptGetProperty.Call(hKey, uintptr(unsafe.Pointer(&utf16ActivationStr[0])), uintptr(unsafe.Pointer(&buff[0])), uintptr(len(buff)), uintptr(unsafe.Pointer(&size)), 0)
+	if r != 0 {
+		return nil, fmt.Errorf("NCryptGetProperty returned %X (%v) for key activation on data read", r, winErrCodeToString(r))
+	}
+	if size > uint32(len(buff)) {
+		return nil, fmt.Errorf("NCryptGetProperty returned invalid size %d (buffer length %d)", size, len(buff))
+	}
+	return buff[:size], nil
 }
 
 // openPCP initializes a reference to the Microsoft PCP provider.

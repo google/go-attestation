@@ -36,7 +36,6 @@ func generateRestrictedHMACKey() (tpm2.TPMTPublic, tpm2.TPMTSensitive, HMAC) {
 	var hmacKeyBytes HMAC
 	rand.Read(hmacKeyBytes[:])
 
-	// The size is sha256.Size.
 	obfuscate := make([]byte, 32)
 	rand.Read(obfuscate)
 
@@ -87,7 +86,7 @@ func generateRestrictedHMACKey() (tpm2.TPMTPublic, tpm2.TPMTSensitive, HMAC) {
 //
 // The returned DecryptionEkChallenge should be sent to the client. The returned
 // HMAC key bytes (32 bytes) must be retained by the challenger (CA) to verify
-// // the client's response later.
+// the client's response later.
 func GenerateEkChallenge(ekPublic crypto.PublicKey) (*DecryptionEkChallenge, *HMAC, error) {
 	// Reconstruct EK public area in v0/tpm2 format from pub (crypto.PublicKey)
 	var ekPubContents tpm2.TPMTPublic

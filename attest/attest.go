@@ -302,6 +302,19 @@ type EK struct {
 
 	// The EK persistent handle.
 	handle tpmutil.Handle
+
+	// The EK certificate NVRAM handle.
+	certHandle tpmutil.Handle
+}
+
+// KeyHandle returns the persistent handle of the EK, or 0 if unknown.
+func (e EK) KeyHandle() tpmutil.Handle {
+	return e.handle
+}
+
+// CertHandle returns the NVRAM handle of the EK certificate, or 0 if unknown.
+func (e EK) CertHandle() tpmutil.Handle {
+	return e.certHandle
 }
 
 // AttestationParameters describes information about a key which is necessary

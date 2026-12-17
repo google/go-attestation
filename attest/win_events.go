@@ -683,7 +683,7 @@ func (w *WinEvents) readLoadedModuleAggregation(rdr *io.LimitedReader, header mi
 				return err
 			}
 		default:
-			return fmt.Errorf("unknown event in LMA aggregation: %v", h.Type)
+			return fmt.Errorf("unknown event in LMA aggregation: %x", h.Type)
 		}
 	}
 
@@ -710,9 +710,11 @@ func (w *WinEvents) readLoadedModuleAggregation(rdr *io.LimitedReader, header mi
 	return nil
 }
 
-// parseUTF16 decodes data representing a UTF16 string. It is assumed the
-// caller has validated that the data size is within allowable bounds.
-func (w *WinEvents) parseUTF16(header microsoftEventHeader, r io.Reader) (string, error) {
+// parseUTF16 decodes data representing a UTF16 string.
+func (w *WinEvents) parseUTF16(header microsoftEventHeader, r *io.LimitedReader) (string, error) {
+	if int64(header.Size) > r.N {
+		return "", fmt.Errorf("requested UTF16 string size (%d bytes) larger than remaining capacity (%d bytes)", header.Size, r.N)
+	}
 	data := make([]uint16, header.Size/2)
 	if err := binary.Read(r, binary.LittleEndian, &data); err != nil {
 		return "", err
@@ -720,16 +722,20 @@ func (w *WinEvents) parseUTF16(header microsoftEventHeader, r io.Reader) (string
 	return strings.TrimSuffix(string(utf16.Decode(data)), "\x00"), nil
 }
 
+// maxELAMRecursionDepth is the maximum recursion depth for ELAM aggregation
+// events.
+// This number is based on sensible typical values (<= 3) from analysing Windows
+// boot logs, with some buffer added for edge cases.
 const maxELAMRecursionDepth = 8
 
 func (w *WinEvents) readELAMAggregation(rdr *io.LimitedReader, header microsoftEventHeader, depth int) error {
 	if depth > maxELAMRecursionDepth {
 		return fmt.Errorf("ELAM aggregation recursion depth exceeded: %d > %d", depth, maxELAMRecursionDepth)
 	}
+
 	if int64(header.Size) > rdr.N {
 		return fmt.Errorf("ELAM aggregation event data (%d bytes) larger than remaining capacity (%d bytes)", header.Size, rdr.N)
 	}
-
 	var (
 		r          = &io.LimitedReader{R: rdr, N: int64(header.Size)}
 		driverName string

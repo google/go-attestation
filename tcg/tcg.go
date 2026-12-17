@@ -20,6 +20,10 @@
 //   - TCG EK Credential Profile v2.3 rev 2
 //   - TCG TPM v2.0 Provisioning Guidance v1r1
 //   - Registry of Reserved TPM 2.0 Handles and Localities
+//
+// Both the tpmsim and attest packages import this package to avoid circular
+// dependencies and to provide a single source of truth for handle values
+// and standard TCG templates.
 package tcg
 
 import (

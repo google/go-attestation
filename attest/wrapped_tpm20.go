@@ -43,6 +43,7 @@ type wrappedTPM20 struct {
 	interf           TPMInterface
 	rwc              CommandChannelTPM20
 	tpmRSAEkTemplate *tpm2.Public
+	tpmECCEkTemplate *tpm2.Public
 }
 
 // certifyingKey contains details of a TPM key that could certify other keys.
@@ -98,6 +99,19 @@ func eccEkTemplate(rwc io.ReadWriter) tpm2.Public {
 	copy(eccParams.Point.XRaw, nonce)
 	template.ECCParameters = &eccParams
 	return template
+}
+
+func (t *wrappedTPM20) eccEkTemplate() tpm2.Public {
+	if t == nil || t.rwc == nil {
+		return tcg.DefaultECCP256EKTemplate
+	}
+	if t.tpmECCEkTemplate != nil {
+		return *t.tpmECCEkTemplate
+	}
+
+	template := eccEkTemplate(t.rwc)
+	t.tpmECCEkTemplate = &template
+	return *t.tpmECCEkTemplate
 }
 
 func (t *wrappedTPM20) close() error {
@@ -252,30 +266,29 @@ func serializePublicKey(pub crypto.PublicKey) (string, error) {
 	return base64.StdEncoding.EncodeToString(derKey), nil
 }
 
-// Unfortunatelly some TPMs have a non rsa2048 key in the tcg.EKKeyRSA2048Handle
-// handle location. Thus we need an alternative handle to use for both creating
-// and searching for the rsa2048 ek.
-// The "Registry-of-Reserved-TPM-2.0-Handles-and-Localities-Version 1.2"  section 2.3.1
-// asserts that persistent EK handles should be in the range 0x8101000-0x810100FF
-// Thus any value in this range is acceptable, so we arbitrarily chose
-// a value inmediatelly after the ECC (p256) handle.
-const altRSAEkEquivalentHandle = tcg.EKKeyECCP256Handle + 1
-
-// creates a map of a base64 pkcs8 encoding of public keys to handles
+// getKeyHandleKeyMap creates a map of a base64 pkcs8 encoding of public keys to handles
+// Unfortunately some TPMs have a non rsa2048 key in the tcg.EKKeyRSA2048Handle
+// handle location, so we need to check all the handles.
 func (t *wrappedTPM20) getKeyHandleKeyMap() (map[string]tpmutil.Handle, map[tpmutil.Handle]struct{}, error) {
+	return getKeyHandleKeyMap(t.rwc)
+}
+
+func getKeyHandleKeyMap(rwc io.ReadWriter) (map[string]tpmutil.Handle, map[tpmutil.Handle]struct{}, error) {
 	key2Handle := make(map[string]tpmutil.Handle)
 	handleFound := make(map[tpmutil.Handle]struct{})
-	// The handles to searh today are the nvram locations where we expect to find keys
-	// we could augment this list int the future, by including the equivalent of
-	// "tpm2_getcap handles-persistent". However we want to limit the number of locations
-	// to probe as accessing the tpm is a relatively slow path.
 	knownHandlesToSearch := []tpmutil.Handle{
-		tcg.EKKeyRSA2048Handle,
-		tcg.EKKeyECCP256Handle,
-		altRSAEkEquivalentHandle,
+		tcg.EKKeyRSA2048Handle,    // 0x81010001 (RSA 2048)
+		tcg.EKKeyECCP256Handle,    // 0x81010002 (ECC P-256)
+		tcg.EKKeyAltRSA2048Handle, // 0x81010003 (Alt RSA 2048)
+		tcg.EKKeyAltECCP256Handle, // 0x81010004 (Alt ECC P-256)
+		tcg.EKKeyECCP384Handle,    // 0x81010005 (ECC P-384)
+		tcg.EKKeyECCP521Handle,    // 0x81010006 (ECC P-521)
+		tcg.EKKeySM2P256Handle,    // 0x81010007 (ECC SM2 P-256)
+		tcg.EKKeyRSA3072Handle,    // 0x81010008 (RSA 3072)
+		tcg.EKKeyRSA4096Handle,    // 0x81010009 (RSA 4096)
 	}
 	for _, keyHandle := range knownHandlesToSearch {
-		pub, _, _, err := tpm2.ReadPublic(t.rwc, keyHandle)
+		pub, _, _, err := tpm2.ReadPublic(rwc, keyHandle)
 		if err != nil {
 			continue
 		}
@@ -317,13 +330,23 @@ func (t *wrappedTPM20) create2048RSAEKInAvailableSlot(handleFoundMap map[tpmutil
 
 func (t *wrappedTPM20) ekCertificates() ([]EK, error) {
 	var res []EK
-	certIndexes := []tpmutil.Handle{tcg.EKCertRSA2048Index, tcg.EKCertECCP256Index}
+	certIndexes := []tpmutil.Handle{
+		tcg.EKCertRSA2048Index,    // 0x1c00002 (RSA 2048)
+		tcg.EKCertECCP256Index,    // 0x1c0000a (ECC P-256)
+		tcg.EKCertAltRSA2048Index, // RSA 2048 EK Certificate (Template H-1)
+		tcg.EKCertAltECCP256Index, // ECC NIST P256 EK Certificate (Template H-2)
+		tcg.EKCertECCP384Index,    // ECC NIST P384 EK Certificate (Template H-3)
+		tcg.EKCertECCP521Index,    // ECC NIST P521 EK Certificate (Template H-4)
+		tcg.EKCertSM2P256Index,    // ECC SM2_P256 EK Certificate (Template H-5)
+		tcg.EKCertRSA3072Index,    // RSA 3072 EK Certificate (Template H-6)
+		tcg.EKCertRSA4096Index,    // RSA 4096 EK Certificate (Template H-7)
+	}
 	keyHandleMap, handleFoundMap, err := t.getKeyHandleKeyMap()
 	if err != nil {
 		return nil, err
 	}
 	for _, certIndex := range certIndexes {
-		if cert, err := readEKCertFromNVRAM20(t.rwc, tpmutil.Handle(certIndex)); err == nil {
+		if cert, err := readEKCertFromNVRAM20(t.rwc, certIndex); err == nil {
 			serializedKey, err := serializePublicKey(cert.PublicKey)
 			if err != nil {
 				return nil, err
@@ -340,7 +363,7 @@ func (t *wrappedTPM20) ekCertificates() ([]EK, error) {
 			if !keyfound {
 				continue
 			}
-			res = append(res, EK{Public: crypto.PublicKey(cert.PublicKey), Certificate: cert, handle: handleToUse})
+			res = append(res, EK{Public: crypto.PublicKey(cert.PublicKey), Certificate: cert, handle: handleToUse, certHandle: certIndex})
 		}
 	}
 	return res, nil
@@ -349,7 +372,7 @@ func (t *wrappedTPM20) ekCertificates() ([]EK, error) {
 func (t *wrappedTPM20) eks() ([]EK, error) {
 	if cert, err := readEKCertFromNVRAM20(t.rwc, tcg.EKCertRSA2048Index); err == nil {
 		return []EK{
-			{Public: crypto.PublicKey(cert.PublicKey), Certificate: cert, handle: tcg.EKKeyRSA2048Handle},
+			{Public: crypto.PublicKey(cert.PublicKey), Certificate: cert, handle: tcg.EKKeyRSA2048Handle, certHandle: tcg.EKCertRSA2048Index},
 		}, nil
 	}
 

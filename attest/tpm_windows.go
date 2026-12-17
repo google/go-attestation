@@ -27,7 +27,9 @@ import (
 	"io"
 	"math/big"
 
+	"github.com/google/go-attestation/tcg"
 	"github.com/google/go-tpm/legacy/tpm2"
+	"github.com/google/go-tpm/tpmutil"
 	tpmtbs "github.com/google/go-tpm/tpmutil/tbs"
 	"golang.org/x/sys/windows"
 )
@@ -115,9 +117,53 @@ func (t *windowsTPM) ekCertificates() ([]EK, error) {
 	if err != nil {
 		return nil, fmt.Errorf("could not read EKCerts: %v", err)
 	}
+
+	var keyHandleMap map[string]tpmutil.Handle
+	var tpmCmd io.ReadWriteCloser
+	if tpm, err := t.pcp.TPMCommandInterface(); err == nil {
+		tpmCmd = tpm
+		khMap, _, err := getKeyHandleKeyMap(tpmCmd)
+		if err == nil {
+			keyHandleMap = khMap
+		}
+	}
+
 	var eks []EK
 	for _, cert := range ekCerts {
-		eks = append(eks, EK{Certificate: cert, Public: cert.PublicKey})
+		ek := EK{Certificate: cert, Public: cert.PublicKey}
+
+		// Match key handle using getKeyHandleKeyMap
+		serializedKey, err := serializePublicKey(cert.PublicKey)
+		if err == nil && keyHandleMap != nil {
+			if h, ok := keyHandleMap[serializedKey]; ok {
+				ek.handle = h
+			}
+		}
+
+		// Match NVRAM cert handle by reading from NVRAM on TPM if available
+		if tpmCmd != nil && serializedKey != "" {
+			certIndexes := []tpmutil.Handle{
+				tcg.EKCertRSA2048Index,    // 0x1c00002 (RSA 2048)
+				tcg.EKCertECCP256Index,    // 0x1c0000a (ECC P-256)
+				tcg.EKCertAltRSA2048Index, // RSA 2048 EK Certificate (Template H-1)
+				tcg.EKCertAltECCP256Index, // ECC NIST P256 EK Certificate (Template H-2)
+				tcg.EKCertECCP384Index,    // ECC NIST P384 EK Certificate (Template H-3)
+				tcg.EKCertECCP521Index,    // ECC NIST P521 EK Certificate (Template H-4)
+				tcg.EKCertSM2P256Index,    // ECC SM2_P256 EK Certificate (Template H-5)
+				tcg.EKCertRSA3072Index,    // RSA 3072 EK Certificate (Template H-6)
+				tcg.EKCertRSA4096Index,    // RSA 4096 EK Certificate (Template H-7)
+			}
+			for _, certIdx := range certIndexes {
+				if nvramCert, err := readEKCertFromNVRAM20(tpmCmd, certIdx); err == nil {
+					if nvramSerKey, err := serializePublicKey(nvramCert.PublicKey); err == nil && nvramSerKey == serializedKey {
+						ek.certHandle = certIdx
+						break
+					}
+				}
+			}
+		}
+
+		eks = append(eks, ek)
 	}
 	return eks, nil
 }
@@ -128,11 +174,7 @@ func (t *windowsTPM) eks() ([]EK, error) {
 		return nil, fmt.Errorf("could not read EKCerts: %v", err)
 	}
 	if len(ekCerts) > 0 {
-		var eks []EK
-		for _, cert := range ekCerts {
-			eks = append(eks, EK{Certificate: cert, Public: cert.PublicKey})
-		}
-		return eks, nil
+		return t.ekCertificates()
 	}
 
 	pub, err := t.ekPub()
@@ -140,6 +182,17 @@ func (t *windowsTPM) eks() ([]EK, error) {
 		return nil, fmt.Errorf("could not read ek public key from tpm: %v", err)
 	}
 	ek := EK{Public: pub}
+
+	if tpmCmd, err := t.pcp.TPMCommandInterface(); err == nil {
+		khMap, _, err := getKeyHandleKeyMap(tpmCmd)
+		if err == nil {
+			if serializedKey, err := serializePublicKey(pub); err == nil {
+				if h, ok := khMap[serializedKey]; ok {
+					ek.handle = h
+				}
+			}
+		}
+	}
 
 	i, err := t.info()
 	if err != nil {

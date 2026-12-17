@@ -34,6 +34,7 @@ var (
 	PlatformConfigurationV1    = []int{2, 23, 133, 5, 1, 7, 1}
 	PlatformConfigurationV2    = []int{2, 23, 133, 5, 1, 7, 2}
 	EKCertificate              = []int{2, 23, 133, 8, 1}
+	AIKCertificate             = []int{2, 23, 133, 8, 3}
 	VerifiedTPMResidency       = []int{2, 23, 133, 11, 1, 1}
 	VerifiedTPMFixed           = []int{2, 23, 133, 11, 1, 2}
 	VerifiedTPMRestricted      = []int{2, 23, 133, 11, 1, 3}
@@ -48,6 +49,7 @@ var (
 	SubjectDirectoryAttributes = []int{2, 5, 29, 9}
 	SubjectAltName             = []int{2, 5, 29, 17}
 	CertificatePolicies        = []int{2, 5, 29, 32}
+	ExtendedKeyUsage           = []int{2, 5, 29, 37}
 )
 
 // RFC 4043

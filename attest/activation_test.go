@@ -157,12 +157,13 @@ func TestECCActivation(t *testing.T) {
 	}
 }
 
-// TestActivationRejectsSignatureAlgorithmMismatch is a regression test for
-// BUG=511889618. tpm2.DecodeSignature populates sig.RSA xor sig.ECC based on
-// an attacker-controlled algorithm byte in the TPMT_SIGNATURE blob. Pre-fix,
-// verifyRSASignature/verifyECDSASignature dereferenced the wrong (nil) field,
-// panicking the verifier and enabling unauthenticated remote DoS. Post-fix,
-// the verifier returns an error for the mismatched algorithm.
+// TestActivationRejectsSignatureAlgorithmMismatch verifies that activation
+// rejects mismatched signature algorithms. tpm2.DecodeSignature populates
+// sig.RSA xor sig.ECC based on an attacker-controlled algorithm byte in the
+// TPMT_SIGNATURE blob. Pre-fix, verifyRSASignature/verifyECDSASignature
+// dereferenced the wrong (nil) field, panicking the verifier and enabling
+// unauthenticated remote DoS. Post-fix, the verifier returns an error for
+// the mismatched algorithm.
 func TestActivationRejectsSignatureAlgorithmMismatch(t *testing.T) {
 	priv := ekCertSigner(t)
 
