@@ -418,11 +418,6 @@ func (t *windowsTPM) loadKey(opaqueBlob []byte) (*Key, error) {
 		return nil, fmt.Errorf("unsupported key encoding: %x", sKey.Encoding)
 	}
 
-	hnd, err := t.pcp.LoadKeyByName(sKey.Name)
-	if err != nil {
-		return nil, fmt.Errorf("pcp failed to load key: %v", err)
-	}
-
 	tpmPub, err := tpm2.DecodePublic(sKey.Public)
 	if err != nil {
 		return nil, fmt.Errorf("decode public key: %v", err)
@@ -431,6 +426,11 @@ func (t *windowsTPM) loadKey(opaqueBlob []byte) (*Key, error) {
 	pubKey, err := tpmPub.Key()
 	if err != nil {
 		return nil, fmt.Errorf("access public key: %v", err)
+	}
+
+	hnd, err := t.pcp.LoadKeyByName(sKey.Name)
+	if err != nil {
+		return nil, fmt.Errorf("pcp failed to load key: %v", err)
 	}
 
 	return &Key{key: newWindowsKey20(hnd, sKey.Name, sKey.Public, sKey.CreateData, sKey.CreateAttestation, sKey.CreateSignature), pub: pubKey, tpm: t}, nil
