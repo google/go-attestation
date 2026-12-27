@@ -15,8 +15,10 @@
 package attest
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"testing"
@@ -245,5 +247,52 @@ func TestParseWinEventsBitlockerUnlock(t *testing.T) {
 		if _, err := ParseWinEvents([]Event{bitlockerUnlockSIPAEvent(t, payload)}); err == nil {
 			t.Errorf("ParseWinEvents() with %d-byte payload succeeded, want error", len(payload))
 		}
+	}
+}
+
+func loadedModuleSIPAEvent(t *testing.T, alg WinCSPAlg, hash []byte) Event {
+	t.Helper()
+	appendSIPA := func(b []byte, sipaType windowsEvent, payload []byte) []byte {
+		b = binary.LittleEndian.AppendUint32(b, uint32(sipaType))
+		b = binary.LittleEndian.AppendUint32(b, uint32(len(payload)))
+		return append(b, payload...)
+	}
+	module := appendSIPA(nil, hashAlgorithmID, binary.LittleEndian.AppendUint32(nil, 0x8000|uint32(alg)))
+	module = appendSIPA(module, authenticodeHash, hash)
+	data := appendSIPA(nil, sipaContainer, appendSIPA(nil, loadedModuleAggregation, module))
+
+	digest := sha256.Sum256(data)
+	return Event{
+		Index:  13,
+		Type:   EventType(0x00000006), // EV_EVENT_TAG
+		Data:   data,
+		Digest: digest[:],
+	}
+}
+
+func TestParseWinEventsAuthenticodeHashSize(t *testing.T) {
+	for _, tc := range []struct {
+		alg  WinCSPAlg
+		size int
+	}{
+		{WinAlgSHA1, 20},
+		{WinAlgSHA256, 32},
+		{WinAlgSHA384, 48},
+		{WinAlgSHA512, 64},
+	} {
+		hash := bytes.Repeat([]byte{0xab}, tc.size)
+		winState, err := ParseWinEvents([]Event{loadedModuleSIPAEvent(t, tc.alg, hash)})
+		if err != nil {
+			t.Errorf("ParseWinEvents() with %d-byte authenticode hash failed: %v", tc.size, err)
+			continue
+		}
+		module := winState.LoadedModules[hex.EncodeToString(hash)]
+		if module.HashAlgorithm != tc.alg || !bytes.Equal(module.AuthenticodeHash, hash) {
+			t.Errorf("module = {HashAlgorithm: %v, AuthenticodeHash: %x}, want {%v, %x}", module.HashAlgorithm, module.AuthenticodeHash, tc.alg, hash)
+		}
+	}
+
+	if _, err := ParseWinEvents([]Event{loadedModuleSIPAEvent(t, WinAlgSHA512, make([]byte, 65))}); err == nil {
+		t.Error("ParseWinEvents() with 65-byte authenticode hash succeeded, want error")
 	}
 }

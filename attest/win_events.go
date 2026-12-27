@@ -16,6 +16,7 @@ package attest
 
 import (
 	"bytes"
+	"crypto/sha512"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -563,7 +564,7 @@ func (w *WinEvents) parseImageBase(header microsoftEventHeader, r *io.LimitedRea
 }
 
 func (w *WinEvents) parseAuthenticodeHash(header microsoftEventHeader, r *io.LimitedReader) ([]byte, error) {
-	if header.Size > 32 {
+	if header.Size > sha512.Size {
 		return nil, fmt.Errorf("authenticode hash data exceeds the size of any valid hash (%d bytes)", header.Size)
 	}
 	if int64(header.Size) > r.N {
