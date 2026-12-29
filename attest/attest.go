@@ -260,6 +260,10 @@ type PCR struct {
 	// quoteVerified is true if the PCR was verified against a quote
 	// in a call to AKPublic.Verify or AKPublic.VerifyAll.
 	quoteVerified bool
+
+	// quoteChecked is true if the PCR was passed to a successful quote
+	// verification, whether or not that quote covered it.
+	quoteChecked bool
 }
 
 // QuoteVerified returns true if the value of this PCR was previously
@@ -514,7 +518,8 @@ func FromCryptoHash(h crypto.Hash) (HashAlg, error) {
 //
 // The digests contained in the event log can be considered authentic if:
 //   - The AK public corresponds to the known AK for that platform.
-//   - All quotes are verified with AKPublic.Verify(), and return no errors.
+//   - All quotes are verified with AKPublic.VerifyAll(), which returns no
+//     error and so confirms that a quote covers every PCR.
 //   - The event log parsed successfully using ParseEventLog(), and a call
 //     to EventLog.VerifyAll() with the PCRs the firmware log is expected to
 //     explain returned no error. PCRs extended after boot, such as PCR 10

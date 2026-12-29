@@ -203,9 +203,7 @@ func ExampleTPM_AttestPlatform() {
 		log.Fatalf("Failed to parse AK public: %v", err)
 	}
 
-	for i, q := range att.Quotes {
-		if err := pub.Verify(q, att.PCRs, nonce); err != nil {
-			log.Fatalf("quote[%d] verification failed: %v", i, err)
-		}
+	if err := pub.VerifyAll(att.Quotes, att.PCRs, nonce); err != nil {
+		log.Fatalf("quote verification failed: %v", err)
 	}
 }

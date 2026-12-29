@@ -217,6 +217,8 @@ func (e *EventLog) Events(hash HashAlg) []Event {
 // An error is returned if the replayed digest for events with a given PCR
 // index do not match any provided value for that PCR index, or if pcrs
 // contains more than one entry for the same index and digest algorithm.
+// PCRs which were passed to AKPublic.Verify or AKPublic.VerifyAll but not
+// covered by a quote are never matched.
 // A PCR with no events in the log never causes an error, whatever its
 // value; use VerifyAll to require that the log explains every PCR.
 func (e *EventLog) Verify(pcrs []PCR) ([]Event, error) {
@@ -371,7 +373,10 @@ func (a *AKPublic) validateQuote(quote Quote, pcrs []PCR, nonce []byte) error {
 
 	// If we got this far, all included PCRs with a digest algorithm matching that
 	// of the quote are verified. As such, we set their quoteVerified bit.
+	// The others are only marked as checked, so that EventLog.Verify() can tell
+	// them apart from PCRs which were never compared with a quote.
 	for i, pcr := range pcrs {
+		pcrs[i].quoteChecked = true
 		if _, exists := quotePCRs[pcr.Index]; exists && pcr.DigestAlg == pcrDigestAlg &&
 			bytes.Equal(pcr.Digest, pcrByIndex[pcr.Index]) {
 			pcrs[i].quoteVerified = true
@@ -503,6 +508,12 @@ func replayEvents(rawEvents []rawEvent, pcrs []PCR) ([]Event, error) {
 
 	// Replay the event log for every PCR and digest algorithm combination.
 	for _, pcr := range pcrs {
+		// A PCR which no quote covered holds whatever value the attested machine
+		// claims, so it must not stand in for one that failed to replay.
+		if pcr.quoteChecked && !pcr.quoteVerified {
+			allPCRReplays[pcr.Index] = append(allPCRReplays[pcr.Index], pcrReplayResult{})
+			continue
+		}
 		events, ok := replayPCR(rawEvents, pcr)
 		allPCRReplays[pcr.Index] = append(allPCRReplays[pcr.Index], pcrReplayResult{events, ok})
 	}

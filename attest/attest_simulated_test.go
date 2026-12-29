@@ -27,6 +27,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/x509"
 	"fmt"
@@ -742,6 +743,107 @@ func TestSimVerifyRejectsWrongSizePCRDigests(t *testing.T) {
 		if p.QuoteVerified() {
 			t.Errorf("PCR %d (digest %x) marked quote-verified", p.Index, p.Digest)
 		}
+	}
+}
+
+func TestSimEventLogIgnoresUnquotedPCRs(t *testing.T) {
+	// PCR 16 can be extended freely in the simulator.
+	const testPCRIndex = 16
+
+	sim, tpm := setupSimulatedTPM(t)
+	defer sim.Close()
+
+	ak, err := tpm.NewAK(nil)
+	if err != nil {
+		t.Fatalf("NewAK() failed: %v", err)
+	}
+	defer ak.Close(tpm)
+
+	event := func(data string) rawEvent {
+		s1, s256 := sha1.Sum([]byte(data)), sha256.Sum256([]byte(data))
+		return rawEvent{
+			sequence: 1,
+			index:    testPCRIndex,
+			typ:      EventType(0x80000003), // EV_EFI_BOOT_SERVICES_APPLICATION
+			data:     []byte(data),
+			digests:  []digest{{hash: crypto.SHA1, data: s1[:]}, {hash: crypto.SHA256, data: s256[:]}},
+		}
+	}
+	genuineEvent, forgedEvent := event("genuine-bootloader"), event("forged-bootloader")
+	for i, alg := range []tpm2.Algorithm{tpm2.AlgSHA1, tpm2.AlgSHA256} {
+		if err := tpm2.PCRExtend(sim.TPM(), tpmutil.Handle(testPCRIndex), alg, genuineEvent.digests[i].data, ""); err != nil {
+			t.Fatalf("PCRExtend() failed: %v", err)
+		}
+	}
+	readPCR := func(alg HashAlg) PCR {
+		t.Helper()
+		pcrs, err := tpm.PCRs(alg)
+		if err != nil {
+			t.Fatalf("tpm.PCRs(%v) failed: %v", alg, err)
+		}
+		for _, p := range pcrs {
+			if p.Index == testPCRIndex {
+				return p
+			}
+		}
+		t.Fatalf("PCR %d not found", testPCRIndex)
+		return PCR{}
+	}
+	genuineSHA1, genuineSHA256 := readPCR(HashSHA1), readPCR(HashSHA256)
+	// forged returns the value which the forged event replays to.
+	forged := func(h crypto.Hash, d []byte) PCR {
+		hsh := h.New()
+		hsh.Write(make([]byte, h.Size()))
+		hsh.Write(d)
+		return PCR{Index: testPCRIndex, DigestAlg: h, Digest: hsh.Sum(nil)}
+	}
+	forgedSHA1 := forged(crypto.SHA1, forgedEvent.digests[0].data)
+	forgedSHA256 := forged(crypto.SHA256, forgedEvent.digests[1].data)
+
+	nonce := []byte{1, 2, 3, 4, 5, 6, 7, 8}
+	quote := func(alg HashAlg, indices ...int) Quote {
+		t.Helper()
+		q, err := ak.QuotePCRs(tpm, nonce, alg, indices)
+		if err != nil {
+			t.Fatalf("ak.QuotePCRs(%v, %v) failed: %v", alg, indices, err)
+		}
+		return *q
+	}
+	pub, err := ParseAKPublic(ak.AttestationParameters().Public)
+	if err != nil {
+		t.Fatalf("ParseAKPublic() failed: %v", err)
+	}
+
+	algs := []HashAlg{HashSHA1, HashSHA256}
+	genuineLog := &EventLog{Algs: algs, rawEvents: []rawEvent{genuineEvent}}
+	forgedLog := &EventLog{Algs: algs, rawEvents: []rawEvent{forgedEvent}}
+
+	for _, test := range []struct {
+		name    string
+		quotes  []Quote
+		pcrs    []PCR
+		log     *EventLog
+		wantErr bool
+	}{
+		{"both banks quoted", []Quote{quote(HashSHA1, testPCRIndex), quote(HashSHA256, testPCRIndex)}, []PCR{genuineSHA1, genuineSHA256}, genuineLog, false},
+		{"one bank quoted", []Quote{quote(HashSHA256, testPCRIndex)}, []PCR{genuineSHA1, genuineSHA256}, genuineLog, false},
+		{"no quote checked", nil, []PCR{genuineSHA1, genuineSHA256}, genuineLog, false},
+		{"forged PCR in unquoted bank", []Quote{quote(HashSHA256, testPCRIndex)}, []PCR{genuineSHA256, forgedSHA1}, forgedLog, true},
+		{"forged PCRs with quote over no PCRs", []Quote{quote(HashSHA1)}, []PCR{forgedSHA256}, forgedLog, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for i, q := range test.quotes {
+				if err := pub.Verify(q, test.pcrs, nonce); err != nil {
+					t.Fatalf("Verify() of quote %d failed: %v", i, err)
+				}
+			}
+			if _, err := test.log.Verify(test.pcrs); (err != nil) != test.wantErr {
+				t.Errorf("EventLog.Verify() = %v, want error: %v", err, test.wantErr)
+			}
+			if _, err := test.log.VerifyAll(test.pcrs); (err != nil) != test.wantErr {
+				t.Errorf("EventLog.VerifyAll() = %v, want error: %v", err, test.wantErr)
+			}
+		})
 	}
 }
 
