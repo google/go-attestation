@@ -197,10 +197,8 @@ func selftestAttest(tpm *attest.TPM, ak *attest.AK) error {
 		return fmt.Errorf("failed to attest: %v", err)
 	}
 
-	for i, quote := range attestation.Quotes {
-		if err := pub.Verify(quote, attestation.PCRs, nonce); err != nil {
-			return fmt.Errorf("failed to verify quote[%d]: %v", i, err)
-		}
+	if err := pub.VerifyAll(attestation.Quotes, attestation.PCRs, nonce); err != nil {
+		return fmt.Errorf("failed to verify quotes: %v", err)
 	}
 
 	el, err := attest.ParseEventLog(attestation.EventLog)
