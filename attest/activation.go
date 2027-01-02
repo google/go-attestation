@@ -139,6 +139,7 @@ func (p *ActivationParameters) CheckAKParameters() error {
 // checkAKPublic verifies that the public area of an AK describes a key that is
 // suitable for use as an attestation key. We verify the following:
 //   - Key is a supported type, of sufficient size and on a secure curve.
+//   - Key has a Name computed with a secure hash algorithm.
 //   - Key is TPM backed.
 //   - Key is TPM generated.
 //   - Key is a restricted signing key (means it cannot do arbitrary
@@ -162,6 +163,9 @@ func checkAKPublic(pub tpm2.Public) error {
 		}
 	default:
 		return fmt.Errorf("public key of alg 0x%x not supported", pub.Type)
+	}
+	if err := checkNameAlgAndModulus(pub); err != nil {
+		return err
 	}
 
 	if (pub.Attributes & tpm2.FlagFixedTPM) == 0 {

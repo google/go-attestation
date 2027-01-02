@@ -171,6 +171,50 @@ func testCertificationParameters(t *testing.T, tpm *TPM, akAlg Algorithm) {
 	}
 }
 
+// TestCertificationParametersRSAPublicArea uses correctly signed parameters, so
+// that the contents of the public area are the only reason for a rejection.
+func TestCertificationParametersRSAPublicArea(t *testing.T) {
+	t.Parallel()
+
+	akPriv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("GenerateKey(): %v", err)
+	}
+	for _, tc := range rsaPublicAreaTests {
+		t.Run(tc.name, func(t *testing.T) {
+			priv, err := rsa.GenerateKey(rand.Reader, tc.modulusBits)
+			if err != nil {
+				t.Fatalf("GenerateKey(): %v", err)
+			}
+			pub := testRSAPublic(priv, tc.nameAlg, tpm2.FlagSignerDefault&^tpm2.FlagRestricted)
+			publicBlob, err := pub.Encode()
+			if err != nil {
+				t.Fatalf("pub.Encode(): %v", err)
+			}
+			name, err := pub.Name()
+			if err != nil {
+				t.Fatalf("pub.Name(): %v", err)
+			}
+			attestation, err := (tpm2.AttestationData{
+				Magic:               generatedMagic,
+				Type:                tpm2.TagAttestCertify,
+				AttestedCertifyInfo: &tpm2.CertifyInfo{Name: name},
+			}).Encode()
+			if err != nil {
+				t.Fatalf("AttestationData.Encode(): %v", err)
+			}
+			params := CertificationParameters{
+				Public:            publicBlob,
+				CreateAttestation: attestation,
+				CreateSignature:   testRSASignature(t, akPriv, attestation),
+			}
+
+			err = params.Verify(VerifyOpts{Public: &akPriv.PublicKey, Hash: crypto.SHA256})
+			checkErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
 func TestKeyCertificationRSA(t *testing.T) {
 	if !*testLocal {
 		t.SkipNow()
