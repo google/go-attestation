@@ -39,6 +39,34 @@ var secureCurves = map[tpm2.EllipticCurve]bool{
 	tpm2.CurveBNP638:   true,
 }
 
+// secureNameAlgs represents the set of hash algorithms accepted for computing
+// the Name of a key. SHA-1 is deliberately left out.
+var secureNameAlgs = map[tpm2.Algorithm]bool{
+	tpm2.AlgSHA256:   true,
+	tpm2.AlgSHA384:   true,
+	tpm2.AlgSHA512:   true,
+	tpm2.AlgSHA3_256: true,
+	tpm2.AlgSHA3_384: true,
+	tpm2.AlgSHA3_512: true,
+}
+
+// checkNameAlgAndModulus performs the checks on a public area that are common
+// to AKs and certified keys:
+//   - The Name, which ties the public area to the key held by the TPM, is
+//     computed with a secure hash algorithm.
+//   - The modulus of an RSA key has the size declared in KeyBits.
+func checkNameAlgAndModulus(pub tpm2.Public) error {
+	if !secureNameAlgs[pub.NameAlg] {
+		return fmt.Errorf("public area uses insecure or unsupported name algorithm 0x%x", uint16(pub.NameAlg))
+	}
+	if pub.Type == tpm2.AlgRSA {
+		if got, want := pub.RSAParameters.Modulus().BitLen(), int(pub.RSAParameters.KeyBits); got != want {
+			return fmt.Errorf("RSA modulus is %d bits but the public area declares %d bits", got, want)
+		}
+	}
+	return nil
+}
+
 // CertificationParameters encapsulates the inputs for certifying an application key.
 type CertificationParameters struct {
 	// Public represents the key's canonical encoding (a TPMT_PUBLIC structure).
@@ -111,6 +139,7 @@ func NewActivateOpts(verifierPubKey tpm2.Public, ek crypto.PublicKey) (*Activate
 
 // Verify verifies the TPM2-produced certification parameters checking whether:
 // - the key length is secure
+// - the key's Name is computed with a secure hash algorithm
 // - the attestation parameters matched the attested key
 // - the key was TPM-generated and resides within TPM
 // - the key can sign/decrypt outside-TPM objects
@@ -144,6 +173,9 @@ func (p *CertificationParameters) Verify(opts VerifyOpts) error {
 		}
 	default:
 		return fmt.Errorf("public key of alg 0x%x not supported", pub.Type)
+	}
+	if err := checkNameAlgAndModulus(pub); err != nil {
+		return err
 	}
 
 	// Make sure the key has sane parameters (e.g., attestation can be faked if an AK

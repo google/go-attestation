@@ -16,6 +16,8 @@ package attest
 
 import (
 	"bytes"
+	"crypto"
+	cryptorand "crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
@@ -233,6 +235,114 @@ func TestCheckAKParametersRejectsInvalidECDSASignature(t *testing.T) {
 	}
 }
 
+// TestCheckAKParametersRSAPublicArea uses correctly signed parameters, so that
+// the contents of the public area are the only reason for a rejection.
+func TestCheckAKParametersRSAPublicArea(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range rsaPublicAreaTests {
+		t.Run(tc.name, func(t *testing.T) {
+			priv, err := rsa.GenerateKey(cryptorand.Reader, tc.modulusBits)
+			if err != nil {
+				t.Fatalf("GenerateKey(): %v", err)
+			}
+			pub := testRSAPublic(priv, tc.nameAlg, tpm2.FlagSignerDefault)
+			params := testActivationParameters(t, pub, nil)
+			params.AK.CreateSignature = testRSASignature(t, priv, params.AK.CreateAttestation)
+
+			checkErrorContains(t, params.CheckAKParameters(), tc.wantErr)
+		})
+	}
+}
+
+// rsaPublicAreaTests are public areas which declare a 2048 bit RSA key. They
+// apply to both AKs and certified keys.
+var rsaPublicAreaTests = []struct {
+	name        string
+	modulusBits int
+	nameAlg     tpm2.Algorithm
+	wantErr     string
+}{
+	{
+		name:        "OK",
+		modulusBits: 2048,
+		nameAlg:     tpm2.AlgSHA256,
+	},
+	{
+		name:        "modulus shorter than KeyBits",
+		modulusBits: 1024,
+		nameAlg:     tpm2.AlgSHA256,
+		wantErr:     "RSA modulus is 1024 bits",
+	},
+	{
+		name:        "SHA-1 name",
+		modulusBits: 2048,
+		nameAlg:     tpm2.AlgSHA1,
+		wantErr:     "name algorithm 0x4",
+	},
+}
+
+// checkErrorContains checks that err contains want, or is nil if want is empty.
+func checkErrorContains(t *testing.T, err error, want string) {
+	t.Helper()
+
+	if want == "" {
+		if err != nil {
+			t.Fatalf("got error %v, want nil", err)
+		}
+		return
+	}
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("got error %v, want error containing %q", err, want)
+	}
+}
+
+// testModulus returns a number of exactly the given size, for tests which do
+// not use the key.
+func testModulus(bits uint16) []byte {
+	return new(big.Int).SetBit(big.NewInt(1), int(bits)-1, 1).Bytes()
+}
+
+// testRSAPublic returns a public area which declares a 2048 bit RSA key,
+// whatever the size of priv.
+func testRSAPublic(priv *rsa.PrivateKey, nameAlg tpm2.Algorithm, attrs tpm2.KeyProp) tpm2.Public {
+	return tpm2.Public{
+		Type:       tpm2.AlgRSA,
+		NameAlg:    nameAlg,
+		Attributes: attrs,
+		RSAParameters: &tpm2.RSAParams{
+			Sign: &tpm2.SigScheme{
+				Alg:  tpm2.AlgRSASSA,
+				Hash: tpm2.AlgSHA256,
+			},
+			KeyBits:     2048,
+			ExponentRaw: uint32(priv.E),
+			ModulusRaw:  priv.N.Bytes(),
+		},
+	}
+}
+
+func testRSASignature(t *testing.T, priv *rsa.PrivateKey, attestation []byte) []byte {
+	t.Helper()
+
+	digest := sha256.Sum256(attestation)
+	sig, err := rsa.SignPKCS1v15(nil, priv, crypto.SHA256, digest[:])
+	if err != nil {
+		t.Fatalf("SignPKCS1v15(): %v", err)
+	}
+	signature, err := (tpm2.Signature{
+		Alg: tpm2.AlgRSASSA,
+		RSA: &tpm2.SignatureRSA{
+			HashAlg:   tpm2.AlgSHA256,
+			Signature: sig,
+		},
+	}).Encode()
+	if err != nil {
+		t.Fatalf("Signature.Encode(): %v", err)
+	}
+	return signature
+}
+
 func testActivationParameters(t *testing.T, pub tpm2.Public, createSignature []byte) *ActivationParameters {
 	t.Helper()
 
@@ -308,7 +418,12 @@ func testCreationAttestation(t *testing.T, pub tpm2.Public, createData []byte) [
 		t.Fatalf("pub.Name(): %v", err)
 	}
 
-	digest := sha256.Sum256(createData)
+	nameHash, err := pub.NameAlg.Hash()
+	if err != nil {
+		t.Fatalf("NameAlg.Hash(): %v", err)
+	}
+	h := nameHash.New()
+	h.Write(createData)
 	attestation, err := (tpm2.AttestationData{
 		Magic:           0xff544347,
 		Type:            tpm2.TagAttestCreation,
@@ -318,7 +433,7 @@ func testCreationAttestation(t *testing.T, pub tpm2.Public, createData []byte) [
 		FirmwareVersion: 0,
 		AttestedCreationInfo: &tpm2.CreationInfo{
 			Name:         name,
-			OpaqueDigest: tpmutil.U16Bytes(digest[:]),
+			OpaqueDigest: h.Sum(nil),
 		},
 	}).Encode()
 	if err != nil {
@@ -362,9 +477,18 @@ func TestCheckAKPublic(t *testing.T) {
 					Alg:  tpm2.AlgRSASSA,
 					Hash: tpm2.AlgSHA256,
 				},
-				KeyBits: bits,
+				KeyBits:    bits,
+				ModulusRaw: testModulus(bits),
 			},
 		}
+	}
+	withModulus := func(pub tpm2.Public, modulus []byte) tpm2.Public {
+		pub.RSAParameters.ModulusRaw = modulus
+		return pub
+	}
+	withNameAlg := func(pub tpm2.Public, alg tpm2.Algorithm) tpm2.Public {
+		pub.NameAlg = alg
+		return pub
 	}
 	eccAK := func(curveID tpm2.EllipticCurve, attrs tpm2.KeyProp) tpm2.Public {
 		pub := testECCAKPublic(t, curveID)
@@ -389,6 +513,35 @@ func TestCheckAKPublic(t *testing.T) {
 			name:    "RSA key too small",
 			pub:     rsaAK(1024, tpm2.FlagSignerDefault),
 			wantErr: "attestation key too small",
+		},
+		{
+			name:    "RSA modulus shorter than KeyBits",
+			pub:     withModulus(rsaAK(2048, tpm2.FlagSignerDefault), testModulus(1024)),
+			wantErr: "RSA modulus is 1024 bits but the public area declares 2048 bits",
+		},
+		{
+			name:    "RSA modulus longer than KeyBits",
+			pub:     withModulus(rsaAK(2048, tpm2.FlagSignerDefault), testModulus(3072)),
+			wantErr: "RSA modulus is 3072 bits but the public area declares 2048 bits",
+		},
+		{
+			name:    "RSA modulus missing",
+			pub:     withModulus(rsaAK(2048, tpm2.FlagSignerDefault), nil),
+			wantErr: "RSA modulus is 0 bits but the public area declares 2048 bits",
+		},
+		{
+			name: "RSA SHA-384 name",
+			pub:  withNameAlg(rsaAK(2048, tpm2.FlagSignerDefault), tpm2.AlgSHA384),
+		},
+		{
+			name:    "RSA SHA-1 name",
+			pub:     withNameAlg(rsaAK(2048, tpm2.FlagSignerDefault), tpm2.AlgSHA1),
+			wantErr: "name algorithm 0x4",
+		},
+		{
+			name:    "ECC SHA-1 name",
+			pub:     withNameAlg(eccAK(tpm2.CurveNISTP256, tpm2.FlagSignerDefault), tpm2.AlgSHA1),
+			wantErr: "name algorithm 0x4",
 		},
 		{
 			name:    "ECC insecure curve",
